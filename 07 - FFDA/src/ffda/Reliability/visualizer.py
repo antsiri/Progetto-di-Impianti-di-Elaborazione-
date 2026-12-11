@@ -33,9 +33,11 @@ class ReliabilityVisualizer:
         plt.title("Sensitivity Analysis - Coalescence Window (CWIN)")
         plt.xlabel("CWIN [s]")
         plt.ylabel("Numero di Tuple")
-        plt.grid(True)
+        plt.xscale("log")
+        plt.yscale("log")
+        plt.grid(True, which="both", alpha=0.4)
         plt.legend()
-        plt.savefig("plot_sensitivity.png", bbox_inches='tight', dpi=300)
+        plt.savefig(filename, bbox_inches='tight', dpi=300)
         plt.close()
 
     @staticmethod
@@ -62,5 +64,5 @@ class ReliabilityVisualizer:
         plt.xlabel("t [s]")
         plt.ylabel("Reliability R(t)")
         plt.grid(True)
-        plt.savefig("plot_reliability_fit", bbox_inches='tight', dpi=300)
+        plt.savefig(filename, bbox_inches='tight', dpi=300)
         plt.close()

@@ -51,12 +51,18 @@ class ReliabilityAnalyzer:
 
     def fit_model(self, model_type: str, t: np.ndarray, r_emp: np.ndarray):
         """
-        Fit a reliability model to the empirical curve with non-linear least squares.
+        Fit a reliability model to the empirical curve with non-linear least
+        squares (with bounds, so the fitted curve is a valid reliability).
+
+        Goodness of fit: R² and SSE on the curve, plus a one-sample
+        Kolmogorov-Smirnov test of the TTF samples (``t``) against the fitted
+        CDF F(t) = 1 - R(t). Note that the model parameters are estimated from
+        the same data, so the KS p-value is optimistic.
 
         Args:
             model_type (str): ``"exponential"``, ``"hyperexponential"`` or ``"weibull"``.
-            t (np.ndarray): times.
-            r_emp (np.ndarray): empirical reliability.
+            t (np.ndarray): sorted TTF samples.
+            r_emp (np.ndarray): empirical reliability at ``t``.
 
         Returns:
             dict: fitted ``params``, ``r_squared``, ``sse``, KS statistic and
@@ -65,32 +71,32 @@ class ReliabilityAnalyzer:
         Raises:
             ValueError: on an unsupported model.
         """
-        # Model function and initial guess of the parameters
+        # Model function, initial guess and bounds of the parameters
         if model_type == "exponential":
             func = self.exponential_model
-            p0 = [0.8, -0.0001]
+            p0 = [0.9, -0.0001]
+            bounds = ([0.0, -np.inf], [1.0, 0.0])            # 0 <= a <= 1, b <= 0
         elif model_type == "hyperexponential":
             func = self.hyperexponential_model
             p0 = [0.4, -0.001, -0.0001]
-            # Bounds: 0 <= a <= 1 (mixture weight), negative exponents
-            bounds = ([0.0, -np.inf, -np.inf], [1.0, 0.0, 0.0])
-            popt, pcov = curve_fit(func, t, r_emp, p0=p0, bounds=bounds, maxfev=10000)
+            bounds = ([0.0, -np.inf, -np.inf], [1.0, 0.0, 0.0])  # mixture weight, rates <= 0
         elif model_type == "weibull":
             func = self.weibull_model
-            p0 = [0.5, 0.005]
+            p0 = [0.8, 0.001]
+            bounds = ([1e-3, 0.0], [10.0, np.inf])           # shape > 0, scale term >= 0
         else:
             raise ValueError("Modello non supportato.")
 
-        popt, pcov = curve_fit(func, t, r_emp, p0=p0, maxfev=10000)
+        popt, _ = curve_fit(func, t, r_emp, p0=p0, bounds=bounds, maxfev=20000)
         r_fit = func(t, *popt)
 
-        # Goodness of fit: SSE and R² = 1 - SSE / SST
+        # Goodness of fit on the curve: SSE and R² = 1 - SSE / SST
         sse = np.sum((r_emp - r_fit) ** 2)
         ss_tot = np.sum((r_emp - np.mean(r_emp)) ** 2)
         r_squared = 1 - (sse / ss_tot)
 
-        # Two-sample KS test between empirical and fitted values
-        ks_stat, p_value = kstest(r_emp, r_fit)
+        # One-sample KS: TTF samples against the fitted CDF F(t) = 1 - R(t)
+        ks_stat, p_value = kstest(t, lambda x: 1.0 - func(x, *popt))
 
         return {
             "params": popt,

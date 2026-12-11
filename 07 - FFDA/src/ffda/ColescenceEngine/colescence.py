@@ -98,3 +98,31 @@ class CoalescenceEngine:
             tuples = self.tuple_logs(entries, cwin)
             results[cwin] = len(tuples)
         return results
+
+    # ------------------------------------------------------------------
+    # Vectorised versions (only timestamps): same algorithm, for big logs
+    # ------------------------------------------------------------------
+    @staticmethod
+    def tuple_start_times(timestamps: np.ndarray, cwin: float) -> np.ndarray:
+        """
+        Start time of every tuple, with the same rule as :meth:`tuple_logs`
+        (an entry joins the tuple if it is within ``cwin`` of the previous one).
+
+        Args:
+            timestamps (np.ndarray): event timestamps (any order).
+            cwin (float): coalescence window in seconds.
+
+        Returns:
+            np.ndarray: start times of the tuples, in chronological order.
+        """
+        ts = np.sort(np.asarray(timestamps, dtype=float))
+        if len(ts) == 0:
+            return ts
+        new_tuple = np.diff(ts) > cwin          # a gap > cwin opens a new tuple
+        return np.concatenate(([ts[0]], ts[1:][new_tuple]))
+
+    @staticmethod
+    def sensitivity_from_timestamps(timestamps: np.ndarray, cwin_values: List[float]) -> Dict[float, int]:
+        """Number of tuples for each candidate CWIN, from the timestamps only."""
+        gaps = np.diff(np.sort(np.asarray(timestamps, dtype=float)))
+        return {cwin: int(1 + np.sum(gaps > cwin)) for cwin in cwin_values}
