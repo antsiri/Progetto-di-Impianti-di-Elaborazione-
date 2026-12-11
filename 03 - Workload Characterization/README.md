@@ -15,10 +15,12 @@ sintetico multi-processo, validato contro il carico reale.
    standard, minimo, mediana, massimo
 4. **Modellazione**: matrice di correlazione di Pearson, autocorrelazione dei `cs`,
    fitting di distribuzioni candidate e test di **Kolmogorov-Smirnov** a un campione
-   → miglior modello: **Gamma** (D = 0.0435, p = 0.0648)
+   → modello più vicino: **Gamma** (D = 0.0435). Il p classico (0.0648) è ottimistico
+   perché i parametri sono stimati dagli stessi dati: con il bootstrap parametrico
+   (`Analysis/gof_bootstrap.py`, B = 200) tutte le candidate sono rifiutate (p ≤ 0.005)
 5. **Generatore sintetico**: N coppie di processi che si scambiano un byte via pipe
-   (ping-pong IPC, genera context switch senza il limite del GIL) più un micro-ciclo di
-   calcolo per la CPU user; ogni secondo il target di `cs` è estratto dalla Gamma stimata
+   (ping-pong IPC, genera context switch senza il limite del GIL), senza carico di
+   calcolo in user mode; ogni secondo il target di `cs` è estratto dalla Gamma stimata
    e distribuito ai worker tramite `mp.Value` / `mp.Event`
 6. **Validazione**: medie, errore relativo e test di KS a due campioni reale vs sintetico
 
