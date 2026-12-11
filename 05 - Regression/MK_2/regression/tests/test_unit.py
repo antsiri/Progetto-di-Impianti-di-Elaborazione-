@@ -16,7 +16,7 @@ from regression.data import clean_sheet
 from regression.failure import failure_prediction, failure_time
 
 
-def perfect_line_test_has_a_trend_and_exact_slope():
+def test_perfect_line_has_a_trend_and_exact_slope():
     """A noiseless line y = 3 + 2x must give R² = 1 and exact Theil-Sen coefficients."""
     x = np.arange(100, dtype=float)
     df = pd.DataFrame({'t': x, 'y': 3.0 + 2.0 * x})
@@ -28,7 +28,7 @@ def perfect_line_test_has_a_trend_and_exact_slope():
     assert r['slope_not_zero']
 
 
-def pure_noise_test_has_no_trend():
+def test_pure_noise_has_no_trend():
     """Pure Gaussian noise must show no trend and normal residuals."""
     # Fixed seed for reproducibility
     rng = np.random.default_rng(0)
@@ -40,7 +40,7 @@ def pure_noise_test_has_no_trend():
     assert r['normal_residuals']
 
 
-def cleaning_test_removes_empty_columns_text_and_incomplete_lines():
+def test_cleaning_removes_empty_columns_text_and_incomplete_lines():
     """Cleaning must drop empty columns, text columns and rows with NaN."""
     grezzo = pd.DataFrame({
         "TIME": [0, 120, 240, np.nan],
@@ -54,7 +54,7 @@ def cleaning_test_removes_empty_columns_text_and_incomplete_lines():
     assert len(ds.df) == 3
 
 
-def uniform_cleaning_test_names_vmres():
+def test_uniform_names_vmres():
     """VM resource sheets must get uniform column names."""
     ds = clean_sheet("VMres2", pd.DataFrame({"T (s)": [0, 60], "allocated heap": [1, 2]}))
     assert list(ds.df.columns) == ["T(s)", "Allocated Heap"]

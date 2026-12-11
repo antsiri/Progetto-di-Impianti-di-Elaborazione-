@@ -10,6 +10,8 @@ Per ogni foglio e per ogni variabile di risposta Y rispetto al tempo X:
 1. **Stima lineare (OLS)**: R², R² corretto, RMSE, ANOVA, stime dei parametri
 2. **Normalità dei residui**: istogramma, QQ-plot e **test di KSL** (Lilliefors)
 3. **Trend**: **τ di Kendall** tra X e Y (il "Mann-Kendall" della tesina, come calcolato da JMP)
+   e versione **corretta per l'autocorrelazione**: n_eff = n(1 − r₁)/(1 + r₁), con r₁ autocorrelazione
+   a ritardo 1 dei residui (colonne `acf1`, `n_eff`, `kendall_p_corr`, `trend_corr`)
 4. Se p < 0.05: **stimatore di Theil-Sen** con IC al 95%
 5. Solo VMres1-3: **failure prediction**, tempo per saturare 1 GB di heap
 
@@ -35,7 +37,7 @@ Per ogni foglio e per ogni variabile di risposta Y rispetto al tempo X:
     │   └── cli.py         esecuzione completa e salvataggio risultati
     └── tests/
         ├── test_unit.py   test su dati sintetici
-        └── test_tesina.py confronto con i valori della tesina
+        └── test_tesina.py confronto con i valori riportati nella relazione
 ```
 
 ## Uso

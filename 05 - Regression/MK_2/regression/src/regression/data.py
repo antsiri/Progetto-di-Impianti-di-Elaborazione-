@@ -45,7 +45,7 @@ def clean_sheet(name: str, df: pd.DataFrame) -> Dataset:
     df = df.dropna(axis=1, how='all').select_dtypes(include='number')
 
     # Uniform column names for the VM resource sheets
-    if name.startswith('WMres'):
+    if name.startswith('VMres'):
         df.columns = ['T(s)', 'Allocated Heap']
 
     # Drop rows with missing values

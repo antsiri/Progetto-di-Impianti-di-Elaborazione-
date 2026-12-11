@@ -56,7 +56,7 @@ def execute(path_xls: Path, output: Path, plots: bool = True) -> tuple[pd.DataFr
             print(row)
 
             # Failure prediction only for VM resource sheets showing a trend
-            if sheet.startswith('VMRes') and r['trend']:
+            if sheet.startswith('VMres') and r['trend']:
                 failure.append(failure_prediction(r))
 
     tab = pd.DataFrame(results)

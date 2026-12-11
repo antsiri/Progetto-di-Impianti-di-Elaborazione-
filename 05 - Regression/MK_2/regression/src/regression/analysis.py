@@ -94,6 +94,33 @@ def trend_test(X: np.ndarray, Y: np.ndarray) -> dict:
     return {'kendall_tau': tau, 'kendall_p': p, 'trend': bool(p < ALPHA)}
 
 
+def trend_test_autocorr(tau: float, residues: np.ndarray) -> dict:
+    """
+    Mann-Kendall test corrected for serial correlation.
+
+    The plain test assumes independent observations; with positive
+    autocorrelation the variance of S is underestimated and the p-value is too
+    small. Simplified correction (AR(1) model on the residuals): the sample
+    size is replaced by the effective size ``n_eff = n (1 - r1) / (1 + r1)``,
+    where ``r1`` is the lag-1 autocorrelation of the residuals in row order.
+
+    Args:
+        tau (float): Kendall tau of the plain test.
+        residues (np.ndarray): OLS residuals, in time order.
+
+    Returns:
+        dict: ``acf1``, ``n_eff``, ``kendall_p_corr`` and ``trend_corr``.
+    """
+    n = len(residues)
+    r1 = float(np.corrcoef(residues[:-1], residues[1:])[0, 1])
+    # Only positive autocorrelation reduces the information in the sample
+    n_eff = n * (1 - r1) / (1 + r1) if r1 > 0 else float(n)
+    # Normal approximation of tau with n_eff observations
+    z = tau / np.sqrt(2 * (2 * n_eff + 5) / (9 * n_eff * (n_eff - 1)))
+    p = float(2 * stats.norm.sf(abs(z)))
+    return {'acf1': r1, 'n_eff': n_eff, 'kendall_p_corr': p, 'trend_corr': bool(p < ALPHA)}
+
+
 def theil_sen(X: np.ndarray, Y: np.ndarray) -> dict:
     """
     Theil-Sen robust estimation of slope and intercept with 95% CI.
@@ -138,6 +165,7 @@ def analyze(sheet: str, df: pd.DataFrame, x: str, y:str) -> Analysis:
     values |= ols
     values |= test_kls(residues)
     values |= trend_test(X, Y)
+    values |= trend_test_autocorr(values['kendall_tau'], residues)
     # Theil-Sen is computed only if a significant trend exists
     if values['trend']:
         values |= theil_sen(X, Y)
