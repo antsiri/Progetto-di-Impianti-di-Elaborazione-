@@ -160,6 +160,7 @@ class DOEAnalyzer:
         )
         axes[2].axhline(0, color='red', linestyle='--')
         axes[2].set_title('Residual for PageType')
+        axes[2].set_ylabel('Residual (ms)')
 
         plt.tight_layout()
         plt.savefig('Graphics_analysis.png')
