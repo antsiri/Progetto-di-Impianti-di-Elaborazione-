@@ -28,7 +28,8 @@ def extract_and_saves_samples(
         n_components: int,
         n_clusters: int,
         linkage_method: str = "ward",
-        samples_strategy: str = "nearest_centroid"
+        samples_strategy: str = "nearest_centroid",
+        reference_path: Path | None = None,
 ):
     """
     Run PCA + hierarchical clustering and save one sample per cluster.
@@ -41,14 +42,25 @@ def extract_and_saves_samples(
         n_clusters (int): number of clusters to form.
         linkage_method (str): linkage criterion (e.g. ``"ward"``).
         samples_strategy (str): how to choose the representative row.
+        reference_path (Path | None): dataset whose scaler + PCA define the
+            space (the REAL workload). If given, the input is projected on the
+            reference axes, so real and synthetic samples are comparable;
+            otherwise the PCA is fitted on the input itself.
 
     Returns:
         pandas.DataFrame: the saved samples.
     """
     # 1. Numeric features -> 2. PCA projection
     features = load_numeric_features(input_path, exclude_columns)
-    pca_result = run_pca(features, n_components=n_components)
-    components = pca_result.components_df.values
+    if reference_path is None:
+        pca_result = run_pca(features, n_components=n_components)
+        components = pca_result.components_df.values
+    else:
+        # Same space for both workloads: scaler and PCA fitted on the reference
+        reference = load_numeric_features(reference_path, exclude_columns)
+        pca_result = run_pca(reference, n_components=n_components)
+        features = features[reference.columns]
+        components = pca_result.pca.transform(pca_result.scaler.transform(features))
 
     # 3. Hierarchical clustering in the PCA space and representative selection
     labels, _ = hierachical_clustering(components, n_cluseter=n_clusters, method=linkage_method)
@@ -79,6 +91,8 @@ if __name__ == "__main__":
     parser.add_argument("--n-clusters", type=int, required=True)
     parser.add_argument("--linkage-method", type=str, default="ward")
     parser.add_argument("--sample-strategy", type=str, default="nearest_centroid")
+    parser.add_argument("--reference", type=Path, default=None,
+                        help="real dataset defining the PCA space (use it for the synthetic workload)")
 
     args = parser.parse_args()
 
@@ -89,5 +103,6 @@ if __name__ == "__main__":
         n_components=args.n_components,
         n_clusters=args.n_clusters,
         linkage_method=args.linkage_method,
-        samples_strategy=args.sample_strategy
+        samples_strategy=args.sample_strategy,
+        reference_path=args.reference,
     )

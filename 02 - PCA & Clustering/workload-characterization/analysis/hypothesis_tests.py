@@ -8,7 +8,7 @@ Statistical validation of the synthetic workload against the real one.
 
 Works on the per-cluster samples in PCA space (see ``extract_samples.py``):
     1. QQ-plots against the normal distribution;
-    2. Kolmogorov-Smirnov normality test on each component;
+    2. Shapiro-Wilk normality test on each component;
     3. Wilcoxon rank-sum test (synthetic vs real) on each component.
 """
 
@@ -64,11 +64,15 @@ def qq_plot_comparison(real: np.ndarray, synthetic: np.ndarray, output_path: Pat
     plt.close(fig)
 
 
-def kolmogorov_smirnov_test(data: np.ndarray, alpha: float = 0.05) -> pd.DataFrame:
+def normality_test(data: np.ndarray, alpha: float = 0.05) -> pd.DataFrame:
     """
-    Kolmogorov-Smirnov normality test on every column of ``data``.
+    Shapiro-Wilk normality test on every column of ``data``.
 
-    Each column is standardised and compared with the standard normal.
+    H0: the sample comes from a normal distribution (mean and variance
+    unknown). The classic Kolmogorov-Smirnov test is not valid here, because
+    mean and variance would be estimated from the same sample (that would
+    need the Lilliefors correction); Shapiro-Wilk is also the most powerful
+    choice for small samples (n = 15).
 
     Args:
         data (np.ndarray): samples ``(n_samples, n_components)``.
@@ -79,12 +83,10 @@ def kolmogorov_smirnov_test(data: np.ndarray, alpha: float = 0.05) -> pd.DataFra
     """
     results = []
     for i in range(data.shape[1]):
-        # Standardise so the sample can be compared with N(0, 1)
-        standardized = (data[:, i] - data[:, i].mean()) / data[:, i].std()
-        statistic, p_value = stats.kstest(standardized, "norm")
+        statistic, p_value = stats.shapiro(data[:, i])
         results.append({
             "component": f"PC{i+1}",
-            "ks_statistic": round(statistic, 4),
+            "w_statistic": round(statistic, 4),
             "p_value": round(p_value, 4),
             "reject_normality": p_value < alpha
         })
@@ -146,12 +148,12 @@ def run_full_validation(real_csv: Path, synthetic_csv: Path, output_dir: Path, a
     print(f"File saved in {output_dir / 'qq_plot_comparison.png'}")
 
     # 2. Formal normality test on both datasets
-    print("=== Kolmogorov-Smirnov - Real ===")
-    ks_real = kolmogorov_smirnov_test(real, alpha)
+    print("=== Shapiro-Wilk - Real ===")
+    ks_real = normality_test(real, alpha)
     print(ks_real.to_string(index=False))
 
-    print("=== Kolmogorov-Smirnov - Synthetic ===")
-    ks_synthetic = kolmogorov_smirnov_test(real, alpha)
+    print("=== Shapiro-Wilk - Synthetic ===")
+    ks_synthetic = normality_test(synthetic, alpha)
     print(ks_synthetic.to_string(index=False))
 
     # Choice of the comparison test depends on normality
@@ -166,14 +168,10 @@ def run_full_validation(real_csv: Path, synthetic_csv: Path, output_dir: Path, a
     wilcoxon_results = wilcoxon_ranksum_test(real, synthetic, alpha)
     print(wilcoxon_results.to_string(index=False))
 
-    print("\n=== Wilcoxon ranksum (Synthetic vs Real) ===")
-    wilcoxon_results = wilcoxon_ranksum_test(real, synthetic, alpha)
-    print(wilcoxon_results.to_string(index=False))
-
     # Persist all result tables
     wilcoxon_results.to_csv(output_dir / "wilcoxon_results.csv", index=False)
-    ks_real.to_csv(output_dir / "ks_real.csv", index=False)
-    ks_synthetic.to_csv(output_dir / "ks_synthetic.csv", index=False)
+    ks_real.to_csv(output_dir / "shapiro_real.csv", index=False)
+    ks_synthetic.to_csv(output_dir / "shapiro_synthetic.csv", index=False)
 
     # Final verdict: number of components where H0 is rejected
     n_rejected = wilcoxon_results["reject_same_median"].sum()

@@ -1,0 +1,8 @@
+{
+  "n_components": 2.0,
+  "n_clusters": 15.0,
+  "explained_variance": 0.8027,
+  "intra_cluster_deviance": 0.0062,
+  "inter_cluster_deviance": 0.9938,
+  "total_deviance_loss": 0.2023
+}

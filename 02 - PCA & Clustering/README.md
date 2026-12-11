@@ -22,16 +22,20 @@ gerarchico, costruzione di un workload sintetico e confronto statistico tra i du
 6. **Raccolta dati (sintetico)**: stesso server e collector, load generator alimentato
    dalla pool pesata (con think time di 10 ms)
 7. **Validazione**: un campione per cluster (osservazione più vicina al centroide),
-   test di Kolmogorov-Smirnov e test di Wilcoxon rank-sum, reale vs sintetico
+   test di Shapiro-Wilk e test di Wilcoxon rank-sum, reale vs sintetico nello stesso spazio PCA
 
 | Dataset | Componenti | Cluster | Devianza persa (reale) | Devianza persa (sintetico) |
 |---|---|---|---|---|
-| LL globale | 3 | 15 | 0.0566 | 0.0214 |
-| LL processo | 2 | 15 | 0.0609 | 0.0400 |
-| HL (chunked, 153 sub-cluster BIRCH) | 2 | 15 | 0.0106 | — |
+| LL globale | 3 | 15 | 0.2229 | 0.1166 |
+| LL processo | 3 | 15 | 0.2579 | 0.2198 |
+| HL (chunked, 153 sub-cluster BIRCH) | 2 | 15 | 0.2994 | — |
 
-Il test di Wilcoxon non rigetta H₀ su nessuna componente: nessuna evidenza di
-differenza tra workload reale e sintetico (con il limite di n = 15).
+Devianza persa complessiva = 1 − V·(1 − intra/tot), con V varianza spiegata dalla PCA
+(per l'HL calcolata su tutte le righe). Componenti: minimo per l'80% di varianza; cluster: gomito.
+
+Validazione (campioni del sintetico proiettati sugli assi PCA del reale, Shapiro-Wilk +
+Wilcoxon): il sintetico differisce dal reale (LL globale PC3, p = 0.011; LL processo PC1 e
+PC2, p < 0.0001). Causa principale: il sintetico genera ~1.8× le richieste del reale.
 
 ## Struttura
 
@@ -98,14 +102,14 @@ poetry run python orchestrator.py --duration 3600 --threads 15 --think-time 0.01
 poetry run python -m analysis.extract_samples --input data/processed/ll_global_clean.csv \
     --output data/processed/samples_ll_global_real.csv --n-components 3 --n-clusters 15
 poetry run python -m analysis.extract_samples --input data/processed/ll_global_synthetic_clean.csv \
-    --output data/processed/samples_ll_global_synthetic.csv --n-components 3 --n-clusters 15
+    --reference data/processed/ll_global_clean.csv --output data/processed/samples_ll_global_synthetic.csv --n-components 3 --n-clusters 15
 poetry run python -m analysis.hypothesis_tests \
     --real data/processed/samples_ll_global_real.csv \
     --synthetic data/processed/samples_ll_global_synthetic.csv \
     --output-dir analysis/plots/hypothesis_tests_ll_global
 ```
 
-Per LL di processo si ripetono i passi 3–7 su `ll_process*.csv` (2 componenti).
+Per LL di processo si ripetono i passi 3–7 su `ll_process*.csv` (3 componenti).
 
 ## Note sulla pulizia dei dati
 

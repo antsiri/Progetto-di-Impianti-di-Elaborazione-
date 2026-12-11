@@ -62,13 +62,16 @@ class ClusteringRun:
         n_components: number of PCA components used.
         n_clusters: number of clusters formed.
         labels: cluster label of each row.
-        intra_cluster_deviance: within-cluster deviance / total deviance.
-        inter_cluster_deviance: between-cluster deviance / total deviance.
-        total_deviance_loss: information lost by clustering (= intra ratio).
+        explained_variance: fraction of the total variance kept by the PCA (V).
+        intra_cluster_deviance: within-cluster deviance / deviance in PC space.
+        inter_cluster_deviance: between-cluster deviance / deviance in PC space.
+        total_deviance_loss: information lost by PCA + clustering together,
+            1 - V * (1 - intra).
     """
     n_components: int
     n_clusters: int
     labels: np.ndarray
+    explained_variance: float
     intra_cluster_deviance: float
     inter_cluster_deviance: float
     total_deviance_loss: float
@@ -233,18 +236,24 @@ def plot_dendrogram(Z, outpath_path: Path, title: str = "Dendrogram"):
     plt.close(fig)
 
 
-def compute_deviance(components: np.ndarray, labels: np.ndarray) -> tuple[float, float, float]:
+def compute_deviance(components: np.ndarray, labels: np.ndarray,
+                     explained_variance: float = 1.0) -> tuple[float, float, float]:
     """
-    Decompose the total deviance into within- and between-cluster parts.
+    Decompose the deviance in PC space into within- and between-cluster parts
+    and compute the total information lost by PCA + clustering.
+
+    The PCA keeps a fraction V of the total variance; the clustering then
+    loses the intra-cluster fraction of what is left, so
+
+        total_loss = (1 - V) + V * intra = 1 - V * (1 - intra)
 
     Args:
-        components (np.ndarray): clustered points.
+        components (np.ndarray): clustered points (PC scores).
         labels (np.ndarray): cluster label of each point.
+        explained_variance (float): V, variance fraction kept by the PCA.
 
     Returns:
-        tuple[float, float, float]: ``(intra_ratio, inter_ratio, total_loss)``,
-        where ``total_loss`` equals the intra ratio (information lost by
-        replacing each point with its cluster centroid).
+        tuple[float, float, float]: ``(intra_ratio, inter_ratio, total_loss)``.
     """
     # Total deviance = sum of squared distances from the global mean
     total_variance = np.sum(np.var(components, axis=0)) * len(components)
@@ -258,7 +267,7 @@ def compute_deviance(components: np.ndarray, labels: np.ndarray) -> tuple[float,
 
     intra_ratio = intra / total_variance if total_variance > 0 else 0.0
     inter_ratio = 1 - intra_ratio
-    total_loss = intra_ratio
+    total_loss = 1 - explained_variance * (1 - intra_ratio)
 
     return intra_ratio, inter_ratio, total_loss
 
@@ -282,16 +291,18 @@ def sweep_pca_clustering(features: pd.DataFrame, component_options: list[int], c
         # PCA is computed once per number of components...
         pca_result = run_pca(features, n_components=n_comp)
         components = pca_result.components_df.values
+        v = float(pca_result.explained_variance_ratio.sum())
 
         # ...and reused for every number of clusters
         for n_clust in cluster_options:
             labels, _ = hierachical_clustering(components, n_clust, method=method)
-            intra, inter, loss = compute_deviance(components, labels)
+            intra, inter, loss = compute_deviance(components, labels, v)
 
             results.append(ClusteringRun(
                 n_components=n_comp,
                 n_clusters=n_clust,
                 labels=labels,
+                explained_variance=round(v, 4),
                 intra_cluster_deviance=round(intra, 4),
                 inter_cluster_deviance=round(inter, 4),
                 total_deviance_loss=round(loss, 4)
@@ -314,12 +325,29 @@ def sweep_results_to_dataframe(results: list[ClusteringRun]) -> pd.DataFrame:
         {
             "n_components": r.n_components,
             "n_clusters": r.n_clusters,
+            "explained_variance": r.explained_variance,
             "intra_cluster_deviance": r.intra_cluster_deviance,
             "inter_cluster_deviance": r.inter_cluster_deviance,
             "total_deviance_loss": r.total_deviance_loss
         }
         for r in results
     ])
+
+
+def choose_configuration(sweep_df: pd.DataFrame, n_components: int, n_clusters: int) -> pd.Series:
+    """
+    Row of the sweep for the chosen configuration.
+
+    The number of components comes from the scree plot (smallest number that
+    explains at least ``variance_threshold`` of the variance); the number of
+    clusters is chosen at the elbow of the loss curve. Minimising the loss
+    alone is not a criterion: more clusters always lower the intra-cluster
+    deviance, so it would always pick the largest number of clusters.
+    """
+    row = sweep_df[(sweep_df["n_components"] == n_components) & (sweep_df["n_clusters"] == n_clusters)]
+    if row.empty:
+        raise ValueError(f"Configuration {n_components}/{n_clusters} not in the sweep")
+    return row.iloc[0]
 
 
 def plot_deviance_curves(sweep_df: pd.DataFrame, output_path: Path):
@@ -337,7 +365,7 @@ def plot_deviance_curves(sweep_df: pd.DataFrame, output_path: Path):
         ax.plot(subset["n_clusters"].astype(str), subset["total_deviance_loss"], marker='o', label=f"{n_comp} PCA")
 
     ax.set_xlabel("# Cluster")
-    ax.set_ylabel("Deviance Loss")
+    ax.set_ylabel("Total deviance loss (PCA + clustering)")
     ax.set_title("Deviance loss PCA + Clustering")
     ax.legend()
     fig.tight_layout()
@@ -509,9 +537,41 @@ def assign_labels_and_counts(csv_path: Path, feature_columns: list[str], scaler:
     return all_labels, counts
 
 
+def compute_deviance_streaming(csv_path: Path, feature_columns: list[str], scaler: StandardScaler,
+                               ipca: IncrementalPCA, row_labels: np.ndarray, chunksize: int,
+                               explained_variance: float) -> tuple[float, float, float]:
+    """
+    Same as :func:`compute_deviance`, but over every row of a dataset read in
+    chunks, using per-cluster sums: deviance = sum(x^2) - |sum(x)|^2 / n.
+
+    Returns:
+        tuple[float, float, float]: ``(intra_ratio, inter_ratio, total_loss)``.
+    """
+    k = ipca.n_components_
+    clusters = np.unique(row_labels)
+    index = {c: i for i, c in enumerate(clusters)}
+    n = np.zeros(len(clusters))
+    s1 = np.zeros((len(clusters), k))
+    s2 = np.zeros(len(clusters))
+    start = 0
+    for chunk in pd.read_csv(csv_path, usecols=feature_columns, chunksize=chunksize):
+        projected = ipca.transform(scaler.transform(chunk.values))
+        lab = row_labels[start:start + len(projected)]
+        start += len(projected)
+        idx = np.array([index[c] for c in lab])
+        np.add.at(n, idx, 1)
+        np.add.at(s1, idx, projected)
+        np.add.at(s2, idx, (projected ** 2).sum(axis=1))
+
+    intra = float(np.sum(s2 - (s1 ** 2).sum(axis=1) / n))
+    total = float(s2.sum() - (s1.sum(axis=0) ** 2).sum() / n.sum())
+    intra_ratio = intra / total if total > 0 else 0.0
+    return intra_ratio, 1 - intra_ratio, 1 - explained_variance * (1 - intra_ratio)
+
+
 def run_standard_pipeline(input_path: Path, exclude_columns: list[str], component_options: list[int],
                           cluster_options: list[int], variance_threshold: float, linkage_method: str,
-                          max_rows_hierarchical: int, output_dir: Path):
+                          max_rows_hierarchical: int, output_dir: Path, n_clusters: int = 15):
     """
     In-memory pipeline: scree plot, (components x clusters) sweep, deviance
     curves and dendrogram.
@@ -560,11 +620,16 @@ def run_standard_pipeline(input_path: Path, exclude_columns: list[str], componen
     sweep_df.to_csv(output_dir / "deviance_sweep.csv", index=False)
     plot_deviance_curves(sweep_df, output_dir / "deviance_loss_curves.png")
 
-    # Dendrogram built with the first component option and the first cluster option
-    chosen_n_comp = valid_component_options[0]
+    chosen = choose_configuration(sweep_df, suggested_n, n_clusters)
+    chosen_n_comp, chosen_n_clust = int(chosen["n_components"]), int(chosen["n_clusters"])
+    print(f"\nChosen configuration: {chosen_n_comp} components, "
+          f"{chosen_n_clust} clusters, loss {chosen['total_deviance_loss']:.4f}")
+    with open(output_dir / "chosen_configuration.json", "w") as f:
+        json.dump({k: float(v) for k, v in chosen.items()}, f, indent=2)
+
     pca_for_dendro = run_pca(features, n_components=chosen_n_comp)
-    _, Z = hierachical_clustering(pca_for_dendro.components_df.values, n_cluseter=cluster_options[0], method=linkage_method)
-    plot_dendrogram(Z, output_dir / "dendrogram.png", title=f"Dendrogramma — {chosen_n_comp} PCA")
+    _, Z = hierachical_clustering(pca_for_dendro.components_df.values, n_cluseter=chosen_n_clust, method=linkage_method)
+    plot_dendrogram(Z, output_dir / "dendrogram.png", title=f"Dendrogramma — {chosen_n_comp} PCA, {chosen_n_clust} cluster")
 
     print(f"\nOutput saved in: {output_dir}")
 
@@ -615,18 +680,21 @@ def run_chunked_pipeline(input_path: Path, exlude_columns: list[str], n_componen
     output_dir.mkdir(parents=True, exist_ok=True)
     plot_dendrogram(Z, output_dir / "dendrogram.png", title=f"Dendrogram (chunked, {n_subclusters} sub-clusters)")
 
-    intra, inter, loss = compute_deviance(birch.subcluster_centers_, final_labels)
-    print(f"\tIntra: {intra:.4f}, Inter: {inter:.4f}, Loss: {loss:.4f} (Evaluated on sub-clusters)")
-
     # Row -> sub-cluster -> final cluster
     print(f"[5/5] Assigning labels on whole dataset.\n")
     row_subcluster_labels, subcluster_counts = assign_labels_and_counts(input_path, features_columns, scaler, ipca, birch, chunksize)
-    subcluster_to_final = {i: final_labels[i] for i in range(n_subclusters)}
-    row_final_labels = np.array([subcluster_to_final[l] for l in row_subcluster_labels])
+    row_final_labels = np.asarray(final_labels)[row_subcluster_labels]
+
+    # Deviance on ALL the rows (not on the sub-cluster centres), streaming
+    v = float(ipca.explained_variance_ratio_.sum())
+    intra, inter, loss = compute_deviance_streaming(input_path, features_columns, scaler, ipca,
+                                                    row_final_labels, chunksize, v)
+    print(f"\tV: {v:.4f}, Intra: {intra:.4f}, Inter: {inter:.4f}, Total loss: {loss:.4f} (all rows)")
 
     summary_df = pd.DataFrame({
         "n_components": [n_components], "n_clusters": [n_final_clusters],
         "n_subclusters": [n_subclusters],
+        "explained_variance": [round(v, 4)],
         "intra_cluster_deviance": [round(intra, 4)],
         "inter_cluster_deviance": [round(inter, 4)],
         "total_deviance_loss": [round(loss, 4)],
@@ -655,8 +723,10 @@ if __name__ == "__main__":
     parser.add_argument("--exclude-columns", nargs="*", default=["timestamp", "timeStamp", "label", "threadName", "URL"])
 
     # Standard-mode arguments
-    parser.add_argument("--component-options", nargs="+", type=int, default=[3, 4, 5, 6])
-    parser.add_argument("--cluster-options", nargs="+", type=int, default=[15, 10, 5, 3])
+    parser.add_argument("--component-options", nargs="+", type=int, default=[2, 3, 4, 5, 6])
+    parser.add_argument("--cluster-options", nargs="+", type=int, default=[20, 15, 10, 8, 5, 3])
+    parser.add_argument("--chosen-clusters", type=int, default=15,
+                        help="[standard] number of clusters chosen at the elbow of the loss curve")
     parser.add_argument("--max-rows-hierarchical", type=int, default=5000)
 
     # Chunked-mode arguments
@@ -682,6 +752,7 @@ if __name__ == "__main__":
             component_options=args.component_options, cluster_options=args.cluster_options,
             variance_threshold=args.variance_threshold, linkage_method=args.linkage_method,
             max_rows_hierarchical=args.max_rows_hierarchical, output_dir=output_dir,
+            n_clusters=args.chosen_clusters,
         )
     else:  # chunked
         result = run_chunked_pipeline(
