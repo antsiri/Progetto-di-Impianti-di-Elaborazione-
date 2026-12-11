@@ -4,10 +4,11 @@
  * github: https://github.com/antsiri
  * copyright 2026
 
-Statistical comparison of the N-body benchmark between two machines
-(laptop vs desktop): descriptive statistics, confidence intervals, required
-sample size, normality and homoscedasticity tests, Welch t-test and
-Wilcoxon rank-sum test, plus comparison plots.
+Statistical comparison of two measurement sessions of the N-body benchmark
+run on the same laptop on different days (``session1``, ``session2``):
+descriptive statistics, confidence intervals, required sample size (Student t),
+independence check over the run order, normality and homoscedasticity tests,
+Welch t-test and Wilcoxon rank-sum test, plus comparison plots.
 """
 
 # analysis.py
@@ -21,10 +22,10 @@ from typing import Dict, Tuple
 
 class SampleDataset:
     """
-    Sample of execution times (ms) of one device for one problem size.
+    Sample of execution times (ms) of one session for one problem size.
 
     Attributes:
-        device (str): device label (``laptop`` / ``desktop``).
+        device (str): session label (``session1`` / ``session2``).
         n_bodies (int): number of simulated bodies.
         filepath (str): data file (one time per line).
         data (np.ndarray): loaded execution times.
@@ -33,7 +34,7 @@ class SampleDataset:
     def __init__(self, device: str, n_bodies: int, filepath: str = None):
         """
         Args:
-            device (str): device label.
+            device (str): session label.
             n_bodies (int): number of bodies.
             filepath (str | None): data file; default ``benchmark_<device>_<n_bodies>.txt``.
         """
@@ -95,23 +96,43 @@ class SampleDataset:
             'Maximum': quantiles[4]
         }
 
-    def estimate_required_sample_size(self, error_percentage: float, z: float = 1.96) -> int:
+    def estimate_required_sample_size(self, error_percentage: float, confidence: float = 0.95) -> int:
         """
         Number of runs needed to estimate the mean within a relative error.
 
-        Formula: ``n = (z * s / E)^2`` with ``E = mean * error_percentage``.
+        Formula: ``n = (t_{1-a/2, n-1} * s / E)^2`` with ``E = mean * error_percentage``.
+        The Student quantile depends on n itself, so n is found iteratively:
+        the smallest n for which the formula gives a value <= n.
 
         Args:
             error_percentage (float): accepted relative error (e.g. 0.05 = 5%).
-            z (float): normal quantile (1.96 -> 95% confidence).
+            confidence (float): confidence level.
 
         Returns:
-            int: required sample size (rounded up).
+            int: required sample size.
         """
         # Absolute accepted error
         E = self.mean * error_percentage
-        n_req = ((z * self.std) / E) ** 2
-        return int(np.ceil(n_req))
+        n = 2
+        while True:
+            t_q = stats.t.ppf(1 - (1 - confidence) / 2, df=n - 1)
+            if ((t_q * self.std) / E) ** 2 <= n:
+                return n
+            n += 1
+
+    def test_run_order_trend(self) -> Tuple[float, float, float]:
+        """
+        Independence check: trend of the times over the run order.
+
+        Kendall's tau between run index and time (Mann-Kendall test) and the
+        lag-1 autocorrelation. Independent runs give tau ~ 0 and acf1 ~ 0.
+
+        Returns:
+            tuple[float, float, float]: tau, p-value, lag-1 autocorrelation.
+        """
+        tau, p_val = stats.kendalltau(np.arange(self.n), self.data)
+        acf1 = float(np.corrcoef(self.data[:-1], self.data[1:])[0, 1])
+        return float(tau), float(p_val), acf1
 
     def test_normality(self) -> Tuple[float, float, bool]:
         """
@@ -190,7 +211,9 @@ class BenchmarkVisualizer:
 
         # Left: distribution of the execution times
         sns.boxplot(data=[sample1.data, sample2.data], ax=axes[0], palette="Set2")
-        axes[0].set_xticklabels([sample1.device.capitalize(), sample2.device.capitalize()])
+        labels = [ds.device.replace('session', 'Session ') for ds in (sample1, sample2)]
+        axes[0].set_xticks([0, 1])
+        axes[0].set_xticklabels(labels)
         axes[0].set_ylabel('Execution Time (ms)')
         axes[0].set_title(f'Comparative Boxplot (N={sample1.n_bodies})')
 
@@ -201,7 +224,7 @@ class BenchmarkVisualizer:
             sample2.mean - sample2.confidence_interval_95[0]
         ]
         axes[1].errorbar(
-            [sample1.device.capitalize(), sample2.device.capitalize()],
+            labels,
             means, yerr=errors, fmt='o', capsize=8, color='crimson', elinewidth=2
         )
         axes[1].set_ylabel('Mean Time (ms)')
@@ -209,7 +232,34 @@ class BenchmarkVisualizer:
 
         plt.tight_layout()
         if save_path:
-            plt.savefig(save_path)
+            plt.savefig(save_path, dpi=150)
+            print(f"[VISUALIZER] Graph saved in: {save_path}")
+        plt.close()
+
+    @staticmethod
+    def plot_run_order(sample1: SampleDataset, sample2: SampleDataset, save_path: str = None):
+        """
+        Plot the execution time against the run index for both sessions,
+        to show drifts that break the independence of the runs.
+
+        Args:
+            sample1 (SampleDataset): first sample.
+            sample2 (SampleDataset): second sample.
+            save_path (str | None): if given, the figure is saved there.
+        """
+        sns.set_theme(style="whitegrid")
+        fig, ax = plt.subplots(figsize=(8, 4))
+        colors = sns.color_palette("Set2")
+        for ds, c in zip([sample1, sample2], colors):
+            ax.plot(np.arange(1, ds.n + 1), ds.data, marker='o', ms=4, color=c,
+                    label=ds.device.replace('session', 'Session '))
+        ax.set_xlabel('Run index')
+        ax.set_ylabel('Execution Time (ms)')
+        ax.set_title(f'Execution time vs run order (N={sample1.n_bodies})')
+        ax.legend()
+        plt.tight_layout()
+        if save_path:
+            plt.savefig(save_path, dpi=150)
             print(f"[VISUALIZER] Graph saved in: {save_path}")
         plt.close()
 
@@ -236,45 +286,57 @@ class BenchmarkPipelineManager:
             print(f"STATISTICAL ANALYSIS WITH N = {n_bodies} BODIES")
             print(f"==================================================")
 
-            laptop_ds = SampleDataset(device='laptop', n_bodies=n_bodies)
-            desktop_ds = SampleDataset(device='desktop', n_bodies=n_bodies)
+            s1_ds = SampleDataset(device='session1', n_bodies=n_bodies)
+            s2_ds = SampleDataset(device='session2', n_bodies=n_bodies)
 
             # 1. Descriptive statistics side by side
             df_stats = pd.DataFrame({
-                'Laptop': laptop_ds.get_summary_stats(),
-                'Desktop': desktop_ds.get_summary_stats()
+                'Session 1': s1_ds.get_summary_stats(),
+                'Session 2': s2_ds.get_summary_stats()
             })
             print("\n--- SUMMARY STATISTICS ---")
             print(df_stats.round(2))
 
-            # 2. Required sample size for 5%, 8% and 10% relative error
+            # 2. Required sample size (Student t) for several relative errors
             print("\n--- ESTIMATE OF THE THEORETICAL SAMPLE SIZE (n) ---")
-            for err in [0.05, 0.08, 0.10]:
-                n_lap = laptop_ds.estimate_required_sample_size(err)
-                n_desk = desktop_ds.estimate_required_sample_size(err)
-                print(f"Errore {int(err*100)}%: Laptop n={n_lap}, Desktop n={n_desk}")
+            for err in [0.05, 0.02, 0.01]:
+                n1 = s1_ds.estimate_required_sample_size(err)
+                n2 = s2_ds.estimate_required_sample_size(err)
+                print(f"Error {err*100:g}%: Session 1 n={n1}, Session 2 n={n2}")
 
-            # 3. Normality of each sample
-            print("\n--- TEST DI NORMALITÀ (Shapiro-Wilk) ---")
-            for ds in [laptop_ds, desktop_ds]:
+            # 3. Independence: trend over the run order
+            print("\n--- RUN ORDER TREND (Kendall) / LAG-1 AUTOCORRELATION ---")
+            for ds in [s1_ds, s2_ds]:
+                tau, p, acf1 = ds.test_run_order_trend()
+                print(f"{ds.device}: tau={tau:.3f}, p-value={p:.3g}, acf1={acf1:.3f}")
+
+            # 4. Normality of each sample
+            print("\n--- NORMALITY TEST (Shapiro-Wilk) ---")
+            for ds in [s1_ds, s2_ds]:
                 w, p, norm = ds.test_normality()
                 status = "NORMAL" if norm else "NOT NORMAL"
                 print(f"{ds.device.capitalize()}: W={w:.4f}, p-value={p:.4f} -> {status}")
 
-            # 4. Equality of variances
-            analyzer = StatisticalAnalyzer(laptop_ds, desktop_ds)
+            # 5. Equality of variances
+            analyzer = StatisticalAnalyzer(s1_ds, s2_ds)
             f_stat, p_homo, is_homo = analyzer.test_homoscedasticity()
             print("\n--- TEST FOR HOMOSCEDASTICITY (Brown-Forsythe) ---")
             print(f"F={f_stat:.4f}, p-value={p_homo:.4e} -> {'HOMOSCEDASTICITY' if is_homo else 'HETEROSCEDASTIC'}")
 
-            # 5. Comparison of the two devices
+            # 6. Comparison of the two sessions
             print("\n--- COMPARATIVE STATISTICAL TESTS ---")
             results = analyzer.run_comparison_tests()
             for test_name, (stat, p_val) in results.items():
                 print(f"{test_name}: Stat={stat:.4f}, p-value={p_val:.4e}")
 
+            diff = (s2_ds.mean - s1_ds.mean) / s1_ds.mean * 100
+            print(f"Relative difference of the means (2 vs 1): {diff:+.2f}%")
+
             BenchmarkVisualizer.plot_comparison(
-                laptop_ds, desktop_ds, save_path=f"comparison_{n_bodies}.png"
+                s1_ds, s2_ds, save_path=f"comparison_{n_bodies}.png"
+            )
+            BenchmarkVisualizer.plot_run_order(
+                s1_ds, s2_ds, save_path=f"run_order_{n_bodies}.png"
             )
 
 
